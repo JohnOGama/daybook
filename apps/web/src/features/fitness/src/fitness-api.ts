@@ -98,6 +98,15 @@ export async function suggestMacros(input: { spaceId: string; figures: MacroFigu
   return response.json();
 }
 
+// One food the AI read out of a description: the whole amount eaten and its estimated totals.
+export type EatenFood = { name: string; search: string; amountMg: number; kcal: number; proteinMg: number; carbsMg: number; fatMg: number; fiberMg: number };
+
+export async function describeFoods(input: { spaceId: string; text: string }): Promise<{ foods: EatenFood[] }> {
+  const response = await fetch('/api/fitness/ai/describe-foods', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+  if (!response.ok) throw new Error("The AI couldn't read that just now");
+  return response.json();
+}
+
 export type FitnessRead = { headline: string; points: string[] };
 
 export async function fetchFitnessRead(input: { spaceId: string; summary: Record<string, unknown> }): Promise<FitnessRead> {

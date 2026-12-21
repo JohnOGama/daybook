@@ -1,6 +1,6 @@
 'use client';
 
-import { useQueries } from '@tanstack/react-query';
+import { useMutation, useQueries } from '@tanstack/react-query';
 import { ArrowLeft, ListPlus, Plus } from 'lucide-react';
 import { type FormEvent, type ReactNode, useState } from 'react';
 import { Skeleton } from 'skullet/react';
@@ -15,7 +15,7 @@ import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } f
 import { useFitnessSpaceId } from '../hooks/useFitness';
 import { useFitnessMutations } from '../hooks/useFitnessMutations';
 import { useFoodSearch } from '../hooks/useFoodSearch';
-import { searchFoods } from './fitness-api';
+import { describeFoods, type EatenFood, searchFoods } from './fitness-api';
 import { formatGrams, formatKcal, parseAmount } from './fitness-format';
 import { type Food, type FoodItem, type FoodLog, type Meal, MEAL_LABELS, MEALS } from './fitness-types';
 import { type DescribedFood, parseDescription } from './food-describe';
@@ -132,7 +132,7 @@ function Search({ onChoose, onCreate, onQuickAdd, onDescribe }: SearchProps) {
       </Button>
       <Button type="button" variant="outline" onClick={onDescribe}>
         <ListPlus aria-hidden />
-        Describe several foods
+        Describe what you ate
       </Button>
     </div>
   );
@@ -240,9 +240,30 @@ function Amount({ food, meal: startingMeal, canPlan, onBack, onAdd }: AmountProp
 }
 
 type Choice = { foodId?: string; amount?: string; unit?: string };
+// `estimate` is the AI's own numbers for the food, offered first and logged as a one-off (no food id).
+type Line = DescribedFood & { estimate?: Food };
 
-// One described food: the best match (or the one picked), at the typed amount, or a serving or 100 g when none was typed.
-function describedRow(line: DescribedFood, foods: Food[], choice: Choice) {
+const SAMPLE_LINES: Line[] = SAMPLE_FOODS.slice(0, 2).map((food) => ({ text: food.name, quantity: 150, unit: 'g', search: '', estimate: food }));
+
+function lineFor(food: EatenFood, index: number): Line {
+  const per100g = (value: number) => Math.round((value * 100_000) / food.amountMg);
+  const estimate: Food = {
+    id: `estimate-${index}`,
+    name: food.name,
+    category: null,
+    custom: false,
+    kcal: per100g(food.kcal),
+    proteinMg: per100g(food.proteinMg),
+    carbsMg: per100g(food.carbsMg),
+    fatMg: per100g(food.fatMg),
+    fiberMg: per100g(food.fiberMg),
+    servings: [],
+  };
+  return { text: food.name, quantity: food.amountMg / 1000, unit: 'g', search: food.search, estimate };
+}
+
+// One described food: the AI estimate or best match (or the one picked), at the given amount, or a serving or 100 g when none was given.
+function describedRow(line: Line, foods: Food[], choice: Choice) {
   const food = foods.find(({ id }) => id === choice.foodId) ?? foods[0];
   if (!food) return null;
   const servings = servingsFor(food);
@@ -250,14 +271,17 @@ function describedRow(line: DescribedFood, foods: Food[], choice: Choice) {
   const serving = servings.find(({ label }) => label === choice.unit) ?? fallback;
   const amount = choice.amount ?? String(line.quantity ?? (serving.label === 'g' ? 100 : 1));
   const quantity = parseAmount(amount);
-  return { food, servings, serving, amount, item: quantity === null ? null : itemFor(food, quantity, serving) };
+  const item = quantity === null ? null : { ...itemFor(food, quantity, serving), foodId: food === line.estimate ? null : food.id };
+  return { food, servings, serving, amount, item };
 }
 
 function Describe({ onBack, onAdd }: { onBack: () => void; onAdd: (items: FoodItem[]) => void }) {
   const spaceId = useFitnessSpaceId();
   const [text, setText] = useState('');
-  const [lines, setLines] = useState<DescribedFood[]>([]);
+  const [lines, setLines] = useState<Line[]>([]);
   const [choices, setChoices] = useState<Choice[]>([]);
+  const [note, setNote] = useState<string | null>(null);
+  const reading = useMutation({ mutationFn: describeFoods });
   const results = useQueries({
     queries: lines.map(({ search }) => ({
       queryKey: ['fitness-foods', spaceId, search],
@@ -265,9 +289,12 @@ function Describe({ onBack, onAdd }: { onBack: () => void; onAdd: (items: FoodIt
       enabled: Boolean(spaceId),
     })),
   });
-  const pending = results.some(({ isPending }) => isPending);
-  const rows = lines.map((line, index) => {
-    const foods = results[index]?.isPending ? SAMPLE_FOODS : (results[index]?.data ?? []);
+  const pending = reading.isPending || results.some(({ isPending }) => isPending);
+  const shown = reading.isPending ? SAMPLE_LINES : lines;
+  const rows = shown.map((line, index) => {
+    const result = reading.isPending ? undefined : results[index];
+    const found = !result || result.isPending ? SAMPLE_FOODS : (result.data ?? []);
+    const foods = line.estimate ? [line.estimate, ...found.slice(0, 9)] : found.slice(0, 10);
     return { line, foods, row: describedRow(line, foods, choices[index] ?? {}) };
   });
   const items = pending ? [] : rows.flatMap(({ row }) => (row?.item ? [row.item] : []));
@@ -275,10 +302,24 @@ function Describe({ onBack, onAdd }: { onBack: () => void; onAdd: (items: FoodIt
   const choose = (index: number, change: Choice) =>
     setChoices((current) => Object.assign([...current], { [index]: { ...current[index], ...change } }));
 
+  // The AI reads the text; if it can't, the simple reader takes over so the foods can still be found.
   function handleFind(event: FormEvent) {
     event.preventDefault();
-    setLines(parseDescription(text));
+    if (!spaceId || !text.trim() || reading.isPending) return;
     setChoices([]);
+    reading.mutate(
+      { spaceId, text },
+      {
+        onSuccess: ({ foods }) => {
+          setLines(foods.map(lineFor));
+          setNote(foods.length === 0 ? 'The AI found no food in that. Try naming each food and how much.' : null);
+        },
+        onError: () => {
+          setLines(parseDescription(text));
+          setNote("The AI couldn't read that just now, so it was read without it. Check each food and amount.");
+        },
+      },
+    );
   }
 
   return (
@@ -301,8 +342,8 @@ function Describe({ onBack, onAdd }: { onBack: () => void; onAdd: (items: FoodIt
             }}
           />
         </Field>
-        <p className="text-xs text-muted-foreground">Separate foods with commas or new lines. Amounts in g, kg, oz or lb.</p>
-        <Button type="submit" variant="outline" disabled={!text.trim()}>
+        <p className="text-xs text-muted-foreground">Write it as you would say it. The AI works out each food and how much, and estimates its numbers.</p>
+        <Button type="submit" variant="outline" disabled={!text.trim() || reading.isPending}>
           Find foods
         </Button>
       </form>
@@ -311,12 +352,13 @@ function Describe({ onBack, onAdd }: { onBack: () => void; onAdd: (items: FoodIt
           Could not search foods. Please try again.
         </p>
       )}
-      {lines.length > 0 && (
+      {note && <p className="text-sm text-muted-foreground">{note}</p>}
+      {shown.length > 0 && (
         <Skeleton loading={pending} label="Finding foods">
           <ul aria-label="Described foods" className="flex flex-col gap-3">
             {rows.map(({ line, foods, row }, index) => (
               <li key={`${index}-${line.text}`} className="flex flex-col gap-2 rounded-lg border p-3">
-                <p className="text-xs text-muted-foreground">“{line.text}”</p>
+                {!line.estimate && <p className="text-xs text-muted-foreground">“{line.text}”</p>}
                 {row ? (
                   <>
                     <Select value={row.food.id} onValueChange={(foodId) => choose(index, { foodId, unit: undefined })}>
@@ -324,9 +366,9 @@ function Describe({ onBack, onAdd }: { onBack: () => void; onAdd: (items: FoodIt
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {foods.slice(0, 10).map((food) => (
+                        {foods.map((food) => (
                           <SelectItem key={food.id} value={food.id}>
-                            {food.name}
+                            {food === line.estimate ? `${food.name} (AI estimate)` : food.name}
                           </SelectItem>
                         ))}
                       </SelectContent>
@@ -364,7 +406,7 @@ function Describe({ onBack, onAdd }: { onBack: () => void; onAdd: (items: FoodIt
         </Skeleton>
       )}
       {lines.length > 0 && (
-        <Button type="button" disabled={items.length === 0} className="mt-auto" onClick={() => onAdd(items)}>
+        <Button type="button" disabled={items.length === 0 || pending} className="mt-auto" onClick={() => onAdd(items)}>
           {items.length === 1 ? 'Add 1 food' : `Add ${items.length} foods`}
         </Button>
       )}

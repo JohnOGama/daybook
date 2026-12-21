@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -46,7 +47,7 @@ vi.mock('../hooks/useFoodSearch', () => ({ useFoodSearch }));
 vi.mock('../hooks/useExercises', () => ({ useExercises: () => ({ data: [], isPending: false, isError: false }) }));
 vi.mock('../hooks/useMyFoods', () => ({ useMyFoods: () => ({ data: [], isPending: false, isError: false }) }));
 vi.mock('../hooks/useFitnessMutations', () => ({ useFitnessMutations: () => mutations }));
-const ai = vi.hoisted(() => ({ fetchFitnessRead: vi.fn(), suggestMacros: vi.fn() }));
+const ai = vi.hoisted(() => ({ fetchFitnessRead: vi.fn(), suggestMacros: vi.fn(), describeFoods: vi.fn(), searchFoods: vi.fn() }));
 const router = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock('./fitness-api', async (original) => ({ ...(await original<typeof import('./fitness-api')>()), ...ai }));
 vi.mock('@/features/spaces', () => ({
@@ -85,7 +86,11 @@ const show = (fitness: Fitness, search = 'space=s1', { water = [], ...day }: Omi
   useFitness.mockReturnValue({ data: fitness, isPending: false, isError: false });
   useFitnessDays.mockReturnValue({ data: { ...day, water }, isPending: false, isError: false });
   useFoodSearch.mockReturnValue({ data: [rice], isPending: false, isError: false });
-  render(<FitnessPageComponent />);
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <FitnessPageComponent />
+    </QueryClientProvider>,
+  );
 };
 const tile = (label: string) => screen.getByText(label).parentElement as HTMLElement;
 
@@ -210,6 +215,32 @@ it('logs a recent food again in one tap with the amount used last time, and open
   await userEvent.click(sheet.getByRole('button', { name: /^Rice, white, cooked/ }));
   expect(sheet.getByLabelText('Amount')).toHaveValue('2');
   expect(sheet.getByRole('combobox', { name: 'Serving' })).toHaveTextContent('1 cup');
+});
+
+it('adds each food the AI reads from a description as its own row, with its estimate or a picked match', async () => {
+  ai.describeFoods.mockResolvedValue({
+    foods: [
+      { name: 'Chicken breast, grilled', search: 'chicken breast', amountMg: 350_000, kcal: 578, proteinMg: 108_500, carbsMg: 0, fatMg: 12_600, fiberMg: 0 },
+      { name: 'Rice, cooked', search: 'rice', amountMg: 200_000, kcal: 260, proteinMg: 5400, carbsMg: 56_000, fatMg: 600, fiberMg: 800 },
+    ],
+  });
+  ai.searchFoods.mockImplementation(async (_spaceId: string, q: string) => (q === 'rice' ? [rice] : []));
+  show(withTargets);
+  await userEvent.click(screen.getByRole('button', { name: 'Add food to Lunch' }));
+  const sheet = within(screen.getByRole('dialog'));
+  await userEvent.click(sheet.getByRole('button', { name: 'Describe what you ate' }));
+  await userEvent.type(sheet.getByRole('textbox', { name: 'What did you eat?' }), '350g chicken breast and a bowl of rice');
+  await userEvent.click(sheet.getByRole('button', { name: 'Find foods' }));
+  expect(ai.describeFoods).toHaveBeenCalledWith({ spaceId: 's1', text: '350g chicken breast and a bowl of rice' }, expect.anything());
+  const add = await sheet.findByRole('button', { name: 'Add 2 foods' });
+  await vi.waitFor(() => expect(add).toBeEnabled());
+  await userEvent.click(sheet.getByRole('combobox', { name: 'Food for Rice, cooked' }));
+  await userEvent.click(screen.getByRole('option', { name: 'Rice, white, cooked' }));
+  await userEvent.click(add);
+  expect(mutations.addLogs.mutate).toHaveBeenCalledWith([
+    expect.objectContaining({ meal: 'lunch', eaten: true, foodId: null, name: 'Chicken breast, grilled', amountMg: 350_000, kcal: 578, proteinMg: 108_500 }),
+    expect.objectContaining({ meal: 'lunch', eaten: true, foodId: 'rice', amountMg: 200_000, kcal: 260, servingLabel: 'g' }),
+  ]);
 });
 
 it('asks before leaving Settings with unsaved changes', async () => {

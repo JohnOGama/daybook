@@ -10,6 +10,7 @@ import {
   addLogsSchema,
   daysSchema,
   exerciseSchema,
+  describeFoodsSchema,
   fitnessMacrosSchema,
   fitnessReadSchema,
   foodSchema,
@@ -266,6 +267,15 @@ export class FitnessController {
     await this.lock.assertUnlocked(userId, spaceId, request.headers.cookie);
     await this.fitness.assertSpace(ownerId, spaceId);
     return this.ai.fitnessRead(summary);
+  }
+
+  @Post('ai/describe-foods')
+  async describeFoods(@UserId() userId: string, @Body() body: unknown, @Req() request: Request) {
+    const { spaceId, text } = parseOrThrow(describeFoodsSchema, body);
+    const { ownerId } = await this.access.resolve(userId, spaceId, 'edit');
+    await this.lock.assertUnlocked(userId, spaceId, request.headers.cookie);
+    await this.fitness.assertSpace(ownerId, spaceId);
+    return { foods: await this.ai.describeFoods(text) };
   }
 
   @Post('ai/macros')

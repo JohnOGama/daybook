@@ -178,6 +178,8 @@ export const fitnessMacrosSchema = z.object({
   }),
 });
 
+export const describeFoodsSchema = z.object({ spaceId, text: z.string().trim().min(1).max(2000) });
+
 export const fitnessReadSchema = z.object({
   spaceId,
   summary: z.record(z.string(), z.unknown()).refine((value) => JSON.stringify(value).length <= 8_000, 'Summary too long'),

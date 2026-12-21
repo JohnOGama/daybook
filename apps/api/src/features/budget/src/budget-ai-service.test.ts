@@ -102,6 +102,21 @@ describe('BudgetAiService', () => {
   });
 });
 
+describe('BudgetAiService.describeFoods', () => {
+  it('turns described foods into app units, sends only the text, and drops impossible numbers', async () => {
+    const foods = [
+      { name: ' Chicken breast, grilled ', search: 'Chicken Breast', grams: 350, kcal: 577.5, proteinG: 108.5, carbsG: 0, fatG: 12.6, fiberG: 0 },
+      { name: 'Rock', search: 'rock', grams: 10, kcal: 500, proteinG: 0, carbsG: 0, fatG: 0, fiberG: 0 },
+      { name: 'Oats', search: 'oat', grams: 50, kcal: 190, proteinG: 60, carbsG: 30, fatG: 3, fiberG: 5 },
+    ];
+    const { service, generateContent } = withReply(JSON.stringify({ foods }));
+    expect(await service.describeFoods('350g chicken breast')).toEqual([
+      { name: 'Chicken breast, grilled', search: 'chicken breast', amountMg: 350_000, kcal: 578, proteinMg: 108_500, carbsMg: 0, fatMg: 12_600, fiberMg: 0 },
+    ]);
+    expect(JSON.stringify(generateContent.mock.calls[0][0])).toContain('350g chicken breast');
+  });
+});
+
 describe('BudgetAiService.readPosting', () => {
   const page = { url: 'https://acme.example/jobs/1', text: 'Frontend Engineer at Acme. Remote.', jsonLd: '{"@type":"JobPosting","title":"Frontend Engineer"}' };
   const reply = {
