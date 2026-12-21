@@ -178,7 +178,8 @@ export const fitnessMacrosSchema = z.object({
   }),
 });
 
-export const describeFoodsSchema = z.object({ spaceId, text: z.string().trim().min(1).max(2000) });
+// Typed text for the AI to read: a meal or a workout.
+export const describeSchema = z.object({ spaceId, text: z.string().trim().min(1).max(2000) });
 
 export const fitnessReadSchema = z.object({
   spaceId,

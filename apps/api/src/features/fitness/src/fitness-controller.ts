@@ -5,12 +5,13 @@ import { parseOrThrow } from '../../../shared/utils/parse-or-throw.ts';
 import { AuthGuard, UserId } from '../../auth/index.ts';
 import { BudgetAiService } from '../../budget/index.ts';
 import { SpaceAccessService, SpaceLockService } from '../../spaces/index.ts';
+import { describedItem } from './exercise-match.ts';
 import { FitnessFoodService } from './fitness-food-service.ts';
 import {
   addLogsSchema,
   daysSchema,
   exerciseSchema,
-  describeFoodsSchema,
+  describeSchema,
   fitnessMacrosSchema,
   fitnessReadSchema,
   foodSchema,
@@ -271,11 +272,22 @@ export class FitnessController {
 
   @Post('ai/describe-foods')
   async describeFoods(@UserId() userId: string, @Body() body: unknown, @Req() request: Request) {
-    const { spaceId, text } = parseOrThrow(describeFoodsSchema, body);
+    const { spaceId, text } = parseOrThrow(describeSchema, body);
     const { ownerId } = await this.access.resolve(userId, spaceId, 'edit');
     await this.lock.assertUnlocked(userId, spaceId, request.headers.cookie);
     await this.fitness.assertSpace(ownerId, spaceId);
     return { foods: await this.ai.describeFoods(text) };
+  }
+
+  // Nothing is saved here: the browser adds the workout it gets back, like any other.
+  @Post('ai/describe-workout')
+  async describeWorkout(@UserId() userId: string, @Body() body: unknown, @Req() request: Request) {
+    const { spaceId, text } = parseOrThrow(describeSchema, body);
+    const { ownerId } = await this.access.resolve(userId, spaceId, 'edit');
+    await this.lock.assertUnlocked(userId, spaceId, request.headers.cookie);
+    await this.fitness.assertSpace(ownerId, spaceId);
+    const [{ name, exercises }, known] = await Promise.all([this.ai.describeWorkout(text), this.training.listExercises(ownerId, spaceId)]);
+    return { name, items: exercises.map((exercise) => describedItem(exercise, known)) };
   }
 
   @Post('ai/macros')

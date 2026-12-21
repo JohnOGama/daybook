@@ -117,6 +117,28 @@ describe('BudgetAiService.describeFoods', () => {
   });
 });
 
+describe('BudgetAiService.describeWorkout', () => {
+  it('turns a described workout into sets in app units, sends only the text, and drops empty sets and exercises', async () => {
+    const reply = {
+      name: ' Push day ',
+      exercises: [
+        { name: 'Bench press', search: 'Bench Press', kind: 'weight', primary: ['chest', 'chest'], secondary: ['triceps', 'chest'], sets: [{ reps: 8, kg: 62.5, seconds: null, meters: null }, { reps: null, kg: null, seconds: null, meters: null }] },
+        { name: 'Run', search: 'run', kind: 'time', primary: ['quads'], secondary: [], sets: [{ reps: null, kg: null, seconds: 1500, meters: 5000.4 }] },
+        { name: 'Nothing', search: 'nothing', kind: 'reps', primary: [], secondary: [], sets: [{ reps: -3, kg: null, seconds: null, meters: null }] },
+      ],
+    };
+    const { service, generateContent } = withReply(JSON.stringify(reply));
+    expect(await service.describeWorkout('bench 8 at 62.5kg, 5k run')).toEqual({
+      name: 'Push day',
+      exercises: [
+        { name: 'Bench press', search: 'bench press', kind: 'weight', primary: ['chest'], secondary: ['triceps'], sets: [{ reps: 8, weightG: 62_500, seconds: null, meters: null }] },
+        { name: 'Run', search: 'run', kind: 'time', primary: ['quads'], secondary: [], sets: [{ reps: null, weightG: null, seconds: 1500, meters: 5000 }] },
+      ],
+    });
+    expect(JSON.stringify(generateContent.mock.calls[0][0])).toContain('bench 8 at 62.5kg, 5k run');
+  });
+});
+
 describe('BudgetAiService.readPosting', () => {
   const page = { url: 'https://acme.example/jobs/1', text: 'Frontend Engineer at Acme. Remote.', jsonLd: '{"@type":"JobPosting","title":"Frontend Engineer"}' };
   const reply = {

@@ -2,14 +2,17 @@
 
 import { Dumbbell } from 'lucide-react';
 import Link from 'next/link';
+import { useState } from 'react';
 import { Skeleton } from 'skullet/react';
 import { SectionCardComponent } from '@/features/budget';
 import { Button } from '@/shared/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/shared/components/ui/dropdown-menu';
 import { addDays, relativeDayLabel } from '@/shared/utils/date-formatter';
+import { useFitness } from '../hooks/useFitness';
 import { useFitnessDays } from '../hooks/useFitnessDays';
 import { useFitnessMutations } from '../hooks/useFitnessMutations';
 import { DaySwitcherComponent } from './DaySwitcherComponent';
+import { DescribeWorkoutDialogComponent } from './DescribeWorkoutDialogComponent';
 import type { FitnessViewProps, Workout, WorkoutTemplate } from './fitness-types';
 import { setsDone, workoutFromTemplate } from './workout-math';
 import { WorkoutEditorComponent } from './WorkoutEditorComponent';
@@ -36,9 +39,13 @@ const SAMPLE_WORKOUT: Workout = {
 type StartWorkoutMenuProps = { templates: WorkoutTemplate[]; day: string; disabled?: boolean };
 
 // Starting a workout copies the template onto the day; nothing in it counts until its sets are ticked.
+// With the AI on, a workout can also be described in words and logged as done.
 export function StartWorkoutMenuComponent({ templates, day, disabled }: StartWorkoutMenuProps) {
   const { addWorkout } = useFitnessMutations();
+  const aiEnabled = useFitness().data?.aiEnabled ?? false;
+  const [describing, setDescribing] = useState(false);
   return (
+    <>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="outline" size="sm" disabled={disabled}>
@@ -55,8 +62,11 @@ export function StartWorkoutMenuComponent({ templates, day, disabled }: StartWor
         {templates.length === 0 && <DropdownMenuItem disabled>No templates yet. Make one in Library.</DropdownMenuItem>}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => addWorkout.mutate({ id: crypto.randomUUID(), day, name: 'Workout', items: [] })}>Empty workout</DropdownMenuItem>
+        {aiEnabled && <DropdownMenuItem onSelect={() => setDescribing(true)}>Describe it…</DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>
+    <DescribeWorkoutDialogComponent day={day} open={describing} onOpenChange={setDescribing} />
+    </>
   );
 }
 

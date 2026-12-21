@@ -1,5 +1,5 @@
 import { throwIfConflict } from '@/shared/utils/conflict-error';
-import type { Day, Exercise, Fitness, Food, FoodLog, MealPlan, Profile, Water, Weight, Workout, WorkoutTemplate } from './fitness-types';
+import type { Day, Exercise, Fitness, Food, FoodLog, MealPlan, Profile, Water, Weight, Workout, WorkoutItem, WorkoutTemplate } from './fitness-types';
 
 async function request(method: string, path: string, body: unknown, failure: string): Promise<Response> {
   const response = await fetch(`/api/fitness${path}`, {
@@ -103,6 +103,13 @@ export type EatenFood = { name: string; search: string; amountMg: number; kcal: 
 
 export async function describeFoods(input: { spaceId: string; text: string }): Promise<{ foods: EatenFood[] }> {
   const response = await fetch('/api/fitness/ai/describe-foods', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+  if (!response.ok) throw new Error("The AI couldn't read that just now");
+  return response.json();
+}
+
+// A workout the AI read out of a description, its exercises matched to the space's own where it could.
+export async function describeWorkout(input: { spaceId: string; text: string }): Promise<{ name: string; items: WorkoutItem[] }> {
+  const response = await fetch('/api/fitness/ai/describe-workout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
   if (!response.ok) throw new Error("The AI couldn't read that just now");
   return response.json();
 }

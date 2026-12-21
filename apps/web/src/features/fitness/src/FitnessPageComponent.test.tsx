@@ -47,7 +47,7 @@ vi.mock('../hooks/useFoodSearch', () => ({ useFoodSearch }));
 vi.mock('../hooks/useExercises', () => ({ useExercises: () => ({ data: [], isPending: false, isError: false }) }));
 vi.mock('../hooks/useMyFoods', () => ({ useMyFoods: () => ({ data: [], isPending: false, isError: false }) }));
 vi.mock('../hooks/useFitnessMutations', () => ({ useFitnessMutations: () => mutations }));
-const ai = vi.hoisted(() => ({ fetchFitnessRead: vi.fn(), suggestMacros: vi.fn(), describeFoods: vi.fn(), searchFoods: vi.fn() }));
+const ai = vi.hoisted(() => ({ fetchFitnessRead: vi.fn(), suggestMacros: vi.fn(), describeFoods: vi.fn(), describeWorkout: vi.fn(), searchFoods: vi.fn() }));
 const router = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock('./fitness-api', async (original) => ({ ...(await original<typeof import('./fitness-api')>()), ...ai }));
 vi.mock('@/features/spaces', () => ({
@@ -326,6 +326,20 @@ it('starts a workout from a template on the shown day with nothing ticked', asyn
   await userEvent.click(screen.getByRole('button', { name: 'Start workout' }));
   await userEvent.click(await screen.findByRole('menuitem', { name: 'From “Push day”' }));
   expect(mutations.addWorkout.mutate).toHaveBeenCalledWith(expect.objectContaining({ day: '2026-11-10', name: 'Push day', items: [bench([false, false])] }));
+  await userEvent.click(screen.getByRole('button', { name: 'Start workout' }));
+  expect(await screen.findByRole('menuitem', { name: 'Empty workout' })).toBeInTheDocument();
+  expect(screen.queryByRole('menuitem', { name: 'Describe it…' })).toBeNull();
+});
+
+it('logs a described workout on the shown day as done, offering it only when the AI is on', async () => {
+  ai.describeWorkout.mockResolvedValue({ name: 'Push day', items: [bench([true, true])] });
+  show({ ...withTargets, aiEnabled: true }, 'space=s1&view=workouts&day=2026-11-10');
+  await userEvent.click(screen.getByRole('button', { name: 'Start workout' }));
+  await userEvent.click(await screen.findByRole('menuitem', { name: 'Describe it…' }));
+  await userEvent.type(screen.getByRole('textbox', { name: 'What did you do?' }), 'bench 2x8 at 60kg');
+  await userEvent.click(screen.getByRole('button', { name: 'Log workout' }));
+  expect(ai.describeWorkout).toHaveBeenCalledWith({ spaceId: 's1', text: 'bench 2x8 at 60kg' }, expect.anything());
+  await vi.waitFor(() => expect(mutations.addWorkout.mutate).toHaveBeenCalledWith(expect.objectContaining({ day: '2026-11-10', name: 'Push day', items: [bench([true, true])] })));
 });
 
 it('saves a set as done when it is ticked, shows last time, and lights up the muscles worked', async () => {
