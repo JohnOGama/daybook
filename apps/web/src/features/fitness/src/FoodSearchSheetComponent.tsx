@@ -1,19 +1,24 @@
 'use client';
 
-import { ArrowLeft, Plus } from 'lucide-react';
+import { useQueries } from '@tanstack/react-query';
+import { ArrowLeft, ListPlus, Plus } from 'lucide-react';
 import { type FormEvent, type ReactNode, useState } from 'react';
 import { Skeleton } from 'skullet/react';
 import { toast } from 'sonner';
 import { Button } from '@/shared/components/ui/button';
 import { Checkbox } from '@/shared/components/ui/checkbox';
 import { Input } from '@/shared/components/ui/input';
+import { Textarea } from '@/shared/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/shared/components/ui/select';
 import { DrawerCloseButtonComponent } from '@/shared/components/DrawerCloseButtonComponent';
 import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from '@/shared/components/ui/drawer';
+import { useFitnessSpaceId } from '../hooks/useFitness';
 import { useFitnessMutations } from '../hooks/useFitnessMutations';
 import { useFoodSearch } from '../hooks/useFoodSearch';
+import { searchFoods } from './fitness-api';
 import { formatGrams, formatKcal, parseAmount } from './fitness-format';
 import { type Food, type FoodItem, type FoodLog, type Meal, MEAL_LABELS, MEALS } from './fitness-types';
+import { type DescribedFood, parseDescription } from './food-describe';
 import { formatQuantity, itemFor, lastItem, scaleItem, type ServingChoice, servingsFor } from './food-math';
 
 // `pick` hands the chosen food and amount back to the caller (a meal plan); the others write to a day's log.
@@ -78,9 +83,9 @@ function foodDetail(food: Food, last: FoodItem | null): string {
   return `${formatKcal(food.kcal)} per 100 g${perServing}${food.custom ? ' · yours' : ''}`;
 }
 
-type SearchProps = { onChoose: (food: Food) => void; onCreate: (name: string) => void; onQuickAdd: (item: FoodItem) => void };
+type SearchProps = { onChoose: (food: Food) => void; onCreate: (name: string) => void; onQuickAdd: (item: FoodItem) => void; onDescribe: () => void };
 
-function Search({ onChoose, onCreate, onQuickAdd }: SearchProps) {
+function Search({ onChoose, onCreate, onQuickAdd, onDescribe }: SearchProps) {
   const [text, setText] = useState('');
   const { data, isPending, isError } = useFoodSearch(text);
   const foods = isPending ? SAMPLE_FOODS : (data ?? []);
@@ -124,6 +129,10 @@ function Search({ onChoose, onCreate, onQuickAdd }: SearchProps) {
       <Button type="button" variant="outline" onClick={() => onCreate(text.trim())}>
         <Plus aria-hidden />
         {text.trim() ? `Add “${text.trim()}” as my own food` : 'Add my own food'}
+      </Button>
+      <Button type="button" variant="outline" onClick={onDescribe}>
+        <ListPlus aria-hidden />
+        Describe several foods
       </Button>
     </div>
   );
@@ -227,6 +236,139 @@ function Amount({ food, meal: startingMeal, canPlan, onBack, onAdd }: AmountProp
         {canPlan ? 'Add to day' : 'Add to plan'}
       </Button>
     </form>
+  );
+}
+
+type Choice = { foodId?: string; amount?: string; unit?: string };
+
+// One described food: the best match (or the one picked), at the typed amount, or a serving or 100 g when none was typed.
+function describedRow(line: DescribedFood, foods: Food[], choice: Choice) {
+  const food = foods.find(({ id }) => id === choice.foodId) ?? foods[0];
+  if (!food) return null;
+  const servings = servingsFor(food);
+  const fallback = (line.unit && servings.find(({ label }) => label === line.unit)) || food.servings[0] || servings[0];
+  const serving = servings.find(({ label }) => label === choice.unit) ?? fallback;
+  const amount = choice.amount ?? String(line.quantity ?? (serving.label === 'g' ? 100 : 1));
+  const quantity = parseAmount(amount);
+  return { food, servings, serving, amount, item: quantity === null ? null : itemFor(food, quantity, serving) };
+}
+
+function Describe({ onBack, onAdd }: { onBack: () => void; onAdd: (items: FoodItem[]) => void }) {
+  const spaceId = useFitnessSpaceId();
+  const [text, setText] = useState('');
+  const [lines, setLines] = useState<DescribedFood[]>([]);
+  const [choices, setChoices] = useState<Choice[]>([]);
+  const results = useQueries({
+    queries: lines.map(({ search }) => ({
+      queryKey: ['fitness-foods', spaceId, search],
+      queryFn: () => searchFoods(spaceId as string, search),
+      enabled: Boolean(spaceId),
+    })),
+  });
+  const pending = results.some(({ isPending }) => isPending);
+  const rows = lines.map((line, index) => {
+    const foods = results[index]?.isPending ? SAMPLE_FOODS : (results[index]?.data ?? []);
+    return { line, foods, row: describedRow(line, foods, choices[index] ?? {}) };
+  });
+  const items = pending ? [] : rows.flatMap(({ row }) => (row?.item ? [row.item] : []));
+
+  const choose = (index: number, change: Choice) =>
+    setChoices((current) => Object.assign([...current], { [index]: { ...current[index], ...change } }));
+
+  function handleFind(event: FormEvent) {
+    event.preventDefault();
+    setLines(parseDescription(text));
+    setChoices([]);
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+      <Button type="button" variant="ghost" size="sm" className="self-start text-muted-foreground" onClick={onBack}>
+        <ArrowLeft aria-hidden />
+        Back to search
+      </Button>
+      <form onSubmit={handleFind} className="flex flex-col gap-2">
+        <Field label="What did you eat?">
+          <Textarea
+            autoFocus
+            rows={3}
+            maxLength={2000}
+            placeholder="350g chicken breast, 250g oatmeal"
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) handleFind(event);
+            }}
+          />
+        </Field>
+        <p className="text-xs text-muted-foreground">Separate foods with commas or new lines. Amounts in g, kg, oz or lb.</p>
+        <Button type="submit" variant="outline" disabled={!text.trim()}>
+          Find foods
+        </Button>
+      </form>
+      {results.some(({ isError }) => isError) && (
+        <p role="alert" className="text-sm text-destructive">
+          Could not search foods. Please try again.
+        </p>
+      )}
+      {lines.length > 0 && (
+        <Skeleton loading={pending} label="Finding foods">
+          <ul aria-label="Described foods" className="flex flex-col gap-3">
+            {rows.map(({ line, foods, row }, index) => (
+              <li key={`${index}-${line.text}`} className="flex flex-col gap-2 rounded-lg border p-3">
+                <p className="text-xs text-muted-foreground">“{line.text}”</p>
+                {row ? (
+                  <>
+                    <Select value={row.food.id} onValueChange={(foodId) => choose(index, { foodId, unit: undefined })}>
+                      <SelectTrigger aria-label={`Food for ${line.text}`} className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {foods.slice(0, 10).map((food) => (
+                          <SelectItem key={food.id} value={food.id}>
+                            {food.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <div className="grid grid-cols-2 gap-2">
+                      <Input
+                        aria-label={`Amount for ${line.text}`}
+                        inputMode="decimal"
+                        autoComplete="off"
+                        className="tabular-nums"
+                        value={row.amount}
+                        onChange={(event) => choose(index, { amount: event.target.value })}
+                      />
+                      <Select value={row.serving.label} onValueChange={(unit) => choose(index, { unit })}>
+                        <SelectTrigger aria-label={`Serving for ${line.text}`} className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {row.servings.map(({ label }) => (
+                            <SelectItem key={label} value={label}>
+                              {label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <Numbers item={row.item} />
+                  </>
+                ) : (
+                  <p className="text-sm text-muted-foreground">No food matches “{line.search}”. Search for it on its own, or add it as your own food.</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </Skeleton>
+      )}
+      {lines.length > 0 && (
+        <Button type="button" disabled={items.length === 0} className="mt-auto" onClick={() => onAdd(items)}>
+          {items.length === 1 ? 'Add 1 food' : `Add ${items.length} foods`}
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -345,7 +487,7 @@ function EditLog({ log, onDone }: { log: FoodLog; onDone: () => void }) {
 
 function AddFlow({ state, onClose }: { state: Exclude<FoodSheetState, null | { mode: 'edit' }>; onClose: () => void }) {
   const { addLogs } = useFitnessMutations();
-  const [step, setStep] = useState<{ at: 'search' } | { at: 'amount'; food: Food } | { at: 'new'; name: string }>({ at: 'search' });
+  const [step, setStep] = useState<{ at: 'search' } | { at: 'amount'; food: Food } | { at: 'new'; name: string } | { at: 'describe' }>({ at: 'search' });
 
   function add(item: FoodItem, meal: Meal, eaten: boolean) {
     if (state.mode === 'pick') state.onPick(item, meal);
@@ -360,13 +502,24 @@ function AddFlow({ state, onClose }: { state: Exclude<FoodSheetState, null | { m
     toast.success(`Added ${formatQuantity(item)} of ${item.name} to ${state.mode === 'pick' ? 'the plan' : MEAL_LABELS[state.meal]}`);
   }
 
+  // Each described food becomes its own row, all in the meal the sheet was opened for.
+  function addMany(items: FoodItem[]) {
+    if (state.mode === 'pick') for (const item of items) state.onPick(item, state.meal);
+    else addLogs.mutate(items.map((item) => ({ ...item, id: crypto.randomUUID(), day: state.day, meal: state.meal, eaten: true })));
+    toast.success(`Added ${items.length === 1 ? '1 food' : `${items.length} foods`} to ${state.mode === 'pick' ? 'the plan' : MEAL_LABELS[state.meal]}`);
+    onClose();
+  }
+
+  if (step.at === 'describe') {
+    return <Describe onBack={() => setStep({ at: 'search' })} onAdd={addMany} />;
+  }
   if (step.at === 'amount') {
     return <Amount food={step.food} meal={state.meal} canPlan={state.mode === 'add'} onBack={() => setStep({ at: 'search' })} onAdd={add} />;
   }
   if (step.at === 'new') {
     return <NewFood name={step.name} onBack={() => setStep({ at: 'search' })} onCreated={(food) => setStep({ at: 'amount', food })} />;
   }
-  return <Search onChoose={(food) => setStep({ at: 'amount', food })} onCreate={(name) => setStep({ at: 'new', name })} onQuickAdd={quickAdd} />;
+  return <Search onChoose={(food) => setStep({ at: 'amount', food })} onCreate={(name) => setStep({ at: 'new', name })} onQuickAdd={quickAdd} onDescribe={() => setStep({ at: 'describe' })} />;
 }
 
 export function FoodSearchSheetComponent({ state, onClose }: { state: FoodSheetState; onClose: () => void }) {
