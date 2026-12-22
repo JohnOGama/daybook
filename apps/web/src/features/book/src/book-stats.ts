@@ -1,14 +1,7 @@
 import type { JSONContent } from '@tiptap/react';
+import { plainText } from '@/shared/utils/plain-text';
 
 const WORDS_PER_MINUTE = 250;
-
-function plainText(node: JSONContent): string {
-  if (node.type === 'hardBreak') return ' ';
-  if (node.text !== undefined) return node.text;
-  const children = node.content ?? [];
-  const holdsText = children.some((child) => child.text !== undefined);
-  return children.map(plainText).join(holdsText ? '' : ' ');
-}
 
 export const wordCount = (content: JSONContent | null) =>
   content ? plainText(content).split(/\s+/).filter(Boolean).length : 0;

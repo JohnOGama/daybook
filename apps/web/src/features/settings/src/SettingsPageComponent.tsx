@@ -1,9 +1,10 @@
 'use client';
 
-import { LayoutGrid, Palette, Plug, ShieldCheck } from 'lucide-react';
+import { Bot, LayoutGrid, Palette, Plug, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import { AssistantSettingsComponent } from '@/features/assistant';
 import { ConnectedAppsComponent } from '@/features/connected-apps';
 import { SpaceGroupsManagerComponent, SpacePasswordsComponent } from '@/features/spaces';
 import { AppearanceSettingsComponent } from './AppearanceSettingsComponent';
@@ -12,6 +13,7 @@ const SECTIONS = [
   { id: 'spaces', label: 'Spaces', Icon: LayoutGrid },
   { id: 'security', label: 'Security', Icon: ShieldCheck },
   { id: 'apps', label: 'Connected apps', Icon: Plug },
+  { id: 'assistant', label: 'Assistant', Icon: Bot },
   { id: 'appearance', label: 'Appearance', Icon: Palette },
 ];
 
@@ -62,6 +64,16 @@ export function SettingsPageComponent() {
 
         {current.id === 'apps' ? (
           <ConnectedAppsSectionComponent />
+        ) : current.id === 'assistant' ? (
+          <section aria-labelledby="assistant" className="mt-8 flex max-w-3xl flex-col gap-4">
+            <div>
+              <h2 id="assistant" className="text-xl font-semibold tracking-tight">
+                Assistant
+              </h2>
+              <p className="mt-1 max-w-xl text-sm text-pretty text-muted-foreground">What the assistant can read when you ask it something.</p>
+            </div>
+            <AssistantSettingsComponent />
+          </section>
         ) : current.id === 'appearance' ? (
           <section aria-labelledby="appearance" className="mt-8 flex max-w-3xl flex-col gap-4">
             <div>

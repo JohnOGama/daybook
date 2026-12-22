@@ -146,6 +146,9 @@ importers:
       '@floating-ui/dom':
         specifier: ^1.8.0
         version: 1.8.0
+      '@google/genai':
+        specifier: ^3.2.0
+        version: 3.2.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))
       '@lezer/highlight':
         specifier: 1.2.5
         version: 1.2.5

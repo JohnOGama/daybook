@@ -253,6 +253,13 @@
       "when": 1795748345406,
       "tag": "0035_same_silvermane",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797913783041,
+      "tag": "0036_vengeful_manta",
+      "breakpoints": true
     }
   ]
 }
