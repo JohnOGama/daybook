@@ -1,74 +1,130 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ConversationMessage, ConversationState } from '../hooks/useAssistantConversation';
 import { AssistantPageComponent, greeting } from './AssistantPageComponent';
 import { dotField, pushAway, ThinkingDotsComponent } from './ThinkingDotsComponent';
 
-const status = () => screen.getByRole('img').getAttribute('aria-label');
+const conversation = vi.hoisted(() => ({
+  current: {} as {
+    messages: ConversationMessage[];
+    state: ConversationState;
+    mode: 'chat' | 'voice';
+    level: number;
+    error: string | null;
+    send: ReturnType<typeof vi.fn>;
+    stop: ReturnType<typeof vi.fn>;
+    clear: ReturnType<typeof vi.fn>;
+    startVoice: ReturnType<typeof vi.fn>;
+    stopVoice: ReturnType<typeof vi.fn>;
+  },
+}));
+vi.mock('../hooks/useAssistantConversation', () => ({ useAssistantConversation: () => conversation.current }));
+
+const message = (id: string, role: ConversationMessage['role'], text: string, extra: Partial<ConversationMessage> = {}): ConversationMessage => ({ id, role, text, streaming: false, via: 'chat', ...extra });
+const status = () => screen.getByRole('status').textContent;
+
+beforeEach(() => {
+  conversation.current = { messages: [], state: 'idle', mode: 'chat', level: 0, error: null, send: vi.fn(), stop: vi.fn(), clear: vi.fn(), startVoice: vi.fn(), stopVoice: vi.fn() };
+});
 
 describe('AssistantPageComponent', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
+  it('shows the greeting and suggestions before any message, and the conversation after', () => {
     vi.setSystemTime(new Date(2026, 10, 16, 19, 0));
-  });
-  afterEach(() => vi.useRealTimers());
-
-  it('is idle by default, with the greeting for the hour', () => {
-    render(<AssistantPageComponent />);
+    const { rerender } = render(<AssistantPageComponent />);
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Good evening. What can I help with?');
-    expect(status()).toBe('Ready when you are');
+    expect(screen.getByRole('button', { name: "What's on today?" })).toBeInTheDocument();
+    vi.useRealTimers();
+    conversation.current.messages = [message('1', 'user', "What's on today?"), message('2', 'assistant', 'Three things.\nThe review first.', { streaming: true })];
+    rerender(<AssistantPageComponent />);
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: "What's on today?" })).not.toBeInTheDocument();
+    const log = screen.getByRole('log');
+    expect(log).toHaveTextContent("What's on today?");
+    expect(log).toHaveTextContent('Three things.');
   });
 
-  it('a suggestion thinks for 2.5 s, then goes back to idle', () => {
+  it('a suggestion is sent as a message', async () => {
     render(<AssistantPageComponent />);
-    fireEvent.click(screen.getByRole('button', { name: "What's on today?" }));
-    expect(status()).toBe('Thinking…');
-    act(() => vi.advanceTimersByTime(2499));
-    expect(status()).toBe('Thinking…');
-    act(() => vi.advanceTimersByTime(1));
-    expect(status()).toBe('Ready when you are');
+    await userEvent.click(screen.getByRole('button', { name: "What's on today?" }));
+    expect(conversation.current.send).toHaveBeenCalledWith("What's on today?");
   });
 
-  it('sending clears the input and thinks', () => {
+  it('sending clears the input; a blank one sends nothing', async () => {
     render(<AssistantPageComponent />);
     const input = screen.getByRole('textbox', { name: 'Ask the assistant' });
-    fireEvent.change(input, { target: { value: 'Plan my week' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(conversation.current.send).not.toHaveBeenCalled();
+    await userEvent.type(input, 'Plan my week{Enter}');
+    expect(conversation.current.send).toHaveBeenCalledWith('Plan my week');
     expect(input).toHaveValue('');
-    expect(status()).toBe('Thinking…');
   });
 
-  it('an empty or blank input does not think', () => {
+  it('shows the status line for each state', () => {
+    const { rerender } = render(<AssistantPageComponent />);
+    for (const [state, line] of [
+      ['idle', 'Ready when you are'],
+      ['thinking', 'Thinking…'],
+      ['listening', 'Listening…'],
+      ['speaking', 'Speaking…'],
+    ] as const) {
+      conversation.current.state = state;
+      rerender(<AssistantPageComponent />);
+      expect(status()).toBe(line);
+    }
+  });
+
+  it('swaps Send for Stop while a reply streams', async () => {
+    conversation.current.messages = [message('1', 'user', 'Hi'), message('2', 'assistant', 'Hel', { streaming: true })];
+    conversation.current.state = 'speaking';
     render(<AssistantPageComponent />);
-    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    expect(status()).toBe('Ready when you are');
-    fireEvent.change(screen.getByRole('textbox', { name: 'Ask the assistant' }), { target: { value: '   ' } });
-    fireEvent.submit(screen.getByRole('textbox', { name: 'Ask the assistant' }));
-    expect(status()).toBe('Ready when you are');
+    expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(conversation.current.stop).toHaveBeenCalled();
   });
 
-  it('a second send while thinking restarts the 2.5 s', () => {
+  it('the mic starts and stops voice', async () => {
+    const { rerender } = render(<AssistantPageComponent />);
+    await userEvent.click(screen.getByRole('button', { name: 'Talk' }));
+    expect(conversation.current.startVoice).toHaveBeenCalled();
+    conversation.current.mode = 'voice';
+    conversation.current.state = 'listening';
+    rerender(<AssistantPageComponent />);
+    await userEvent.click(screen.getByRole('button', { name: 'Stop talking' }));
+    expect(conversation.current.stopVoice).toHaveBeenCalled();
+    // Typing still works in voice mode.
+    expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument();
+  });
+
+  it('says AI is off when the server has no key, and keeps the input', () => {
+    conversation.current.error = 'AI features are off. Set GEMINI_API_KEY on the server to turn them on.';
     render(<AssistantPageComponent />);
-    fireEvent.click(screen.getByRole('button', { name: "What's on today?" }));
-    act(() => vi.advanceTimersByTime(2000));
-    fireEvent.click(screen.getByRole('button', { name: 'Did the deploy pass?' }));
-    act(() => vi.advanceTimersByTime(2000));
-    expect(status()).toBe('Thinking…');
-    act(() => vi.advanceTimersByTime(500));
-    expect(status()).toBe('Ready when you are');
-    // Only the 0.7 s glide back to idle is left, and it ends.
-    act(() => vi.advanceTimersByTime(750));
-    expect(vi.getTimerCount()).toBe(0);
+    expect(screen.getByRole('alert')).toHaveTextContent('GEMINI_API_KEY');
+    expect(screen.getByRole('textbox', { name: 'Ask the assistant' })).toBeInTheDocument();
   });
 
-  it('unmounting while thinking leaves no timer running', () => {
-    const { unmount } = render(<AssistantPageComponent />);
-    fireEvent.click(screen.getByRole('button', { name: "What's on today?" }));
-    unmount();
-    expect(vi.getTimerCount()).toBe(0);
+  it('Clear starts again', async () => {
+    conversation.current.messages = [message('1', 'user', 'Hi'), message('2', 'assistant', 'Hello.')];
+    render(<AssistantPageComponent />);
+    await userEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(conversation.current.clear).toHaveBeenCalled();
   });
+
+  it('leaves out an empty reply that is still thinking', () => {
+    conversation.current.messages = [message('1', 'user', 'Hi'), message('2', 'assistant', '', { streaming: true })];
+    conversation.current.state = 'thinking';
+    render(<AssistantPageComponent />);
+    expect(screen.getByRole('log').querySelectorAll('[data-role]')).toHaveLength(1);
+  });
+});
+
+describe('ThinkingDotsComponent', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+  const label = () => screen.getByRole('img').getAttribute('aria-label');
 
   it('switches state on the field only, so the dots never restart and glide from one state to the other', () => {
-    render(<AssistantPageComponent />);
+    const { rerender } = render(<ThinkingDotsComponent thinking={false} />);
     const img = screen.getByRole('img');
     const dots = () => [...img.children] as HTMLElement[];
     // Every dot keeps the same classes and timings in both states; only the field's class changes.
@@ -78,24 +134,38 @@ describe('AssistantPageComponent', () => {
     // Idle twinkles at scattered times; the breath follows distance from the centre.
     expect(new Set(dots().map((dot) => dot.style.getPropertyValue('--twinkle-delay'))).size).toBeGreaterThan(20);
     expect(new Set(dots().map((dot) => dot.style.getPropertyValue('--breath-delay'))).size).toBeGreaterThan(3);
-    fireEvent.click(screen.getByRole('button', { name: "What's on today?" }));
+    rerender(<ThinkingDotsComponent thinking />);
     expect(img.className).toContain('assistant-field-thinking');
     expect(snapshot()).toEqual(idle);
   });
 
   it('glides the thinking strength up frame by frame, then back down, so every browser animates it', () => {
-    render(<AssistantPageComponent />);
+    const { rerender } = render(<ThinkingDotsComponent thinking={false} />);
     const amp = () => Number(screen.getByRole('img').style.getPropertyValue('--amp') || 0);
-    fireEvent.click(screen.getByRole('button', { name: "What's on today?" }));
+    rerender(<ThinkingDotsComponent thinking />);
+    expect(label()).toBe('Thinking…');
     act(() => vi.advanceTimersByTime(350));
     expect(amp()).toBeGreaterThan(0);
     expect(amp()).toBeLessThan(1);
     act(() => vi.advanceTimersByTime(400));
     expect(amp()).toBe(1);
-    act(() => vi.advanceTimersByTime(1750));
-    expect(status()).toBe('Ready when you are');
+    rerender(<ThinkingDotsComponent thinking={false} />);
+    expect(label()).toBe('Ready when you are');
     act(() => vi.advanceTimersByTime(750));
     expect(amp()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('follows the voice level quickly when not thinking, and settles', () => {
+    const { rerender } = render(<ThinkingDotsComponent thinking={false} level={0} />);
+    const amp = () => Number(screen.getByRole('img').style.getPropertyValue('--amp') || 0);
+    rerender(<ThinkingDotsComponent thinking={false} level={0.6} />);
+    act(() => vi.advanceTimersByTime(200));
+    expect(amp()).toBeCloseTo(0.6);
+    rerender(<ThinkingDotsComponent thinking={false} level={0.2} />);
+    act(() => vi.advanceTimersByTime(200));
+    expect(amp()).toBeCloseTo(0.2);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('thinking breathes out from the centre: no circling, dots farther out start later', () => {
@@ -119,7 +189,7 @@ describe('AssistantPageComponent', () => {
     expect(field.every((dot) => Math.abs(dot.fx) <= 4 && Math.abs(dot.fy) <= 4)).toBe(true);
     expect(new Set(field.map((dot) => `${dot.fx},${dot.fy}`)).size).toBeGreaterThan(10);
 
-    render(<AssistantPageComponent />);
+    render(<ThinkingDotsComponent thinking={false} />);
     const dot = screen.getByRole('img').children[0] as HTMLElement;
     expect(['--dx', '--dy', '--fx', '--fy'].every((name) => dot.style.getPropertyValue(name) !== '')).toBe(true);
   });

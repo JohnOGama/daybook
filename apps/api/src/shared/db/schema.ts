@@ -795,3 +795,13 @@ export const securityFindings = pgTable(
   },
   (t) => [index('security_findings_space_idx').on(t.spaceId)],
 );
+
+// Which tools the assistant may read, per person. Stored as the tools switched off, so every tool (and any added
+// later) starts on.
+export const assistantSettings = pgTable('assistant_settings', {
+  userId: text('user_id')
+    .primaryKey()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  offTools: text('off_tools').array().notNull().default(sql`'{}'::text[]`),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});

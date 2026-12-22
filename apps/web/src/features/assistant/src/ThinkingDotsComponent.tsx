@@ -9,8 +9,9 @@ const MIDDLE = (SIZE - 1) / 2;
 const DOT = 6;
 // One idle twinkle, in seconds; it must match the keyframe duration in globals.css.
 const TWINKLE_S = 5;
-// How long the dots take to glide between idle and thinking, in ms.
+// How long the dots take to glide between idle and thinking, in ms, and to catch up with a change in voice loudness.
 const RAMP_MS = 700;
+const LEVEL_MS = 120;
 // How far the pointer reaches, and how far it can push a dot, in px.
 const REACH = 46;
 const MAX_PUSH = 12;
@@ -72,11 +73,17 @@ const easeInOut = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 /
 // centre and back, brighter. Hover: dots near the pointer slide out of its way and glide back when it leaves.
 // Each dot is two spans: the outer one breathes and takes the hover push, the inner one floats.
 // The keyframes live in globals.css and run even with reduced motion on (the owner asked for the movement).
-export function ThinkingDotsComponent({ thinking }: { thinking: boolean }) {
+type DotsProps = { thinking: boolean; level?: number; size?: 'large' | 'small'; label?: string };
+
+const FIELD_PX = 166;
+const SMALL_SCALE = 0.5;
+
+export function ThinkingDotsComponent({ thinking, level = 0, size = 'large', label }: DotsProps) {
   const field = useRef<HTMLDivElement>(null);
   const frame = useRef(0);
 
   const amp = useRef(0);
+  const wasThinking = useRef(thinking);
 
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
@@ -84,19 +91,21 @@ export function ThinkingDotsComponent({ thinking }: { thinking: boolean }) {
   useEffect(() => {
     const element = field.current;
     const from = amp.current;
-    const to = thinking ? 1 : 0;
+    const to = thinking ? 1 : Math.min(1, Math.max(0, level));
+    const duration = thinking !== wasThinking.current ? RAMP_MS : LEVEL_MS;
+    wasThinking.current = thinking;
     if (!element || from === to) return;
     const start = performance.now();
     let ramp = 0;
     const step = (now: number) => {
-      const progress = Math.min(1, (now - start) / RAMP_MS);
+      const progress = Math.min(1, (now - start) / duration);
       amp.current = from + (to - from) * easeInOut(progress);
       element.style.setProperty('--amp', amp.current.toFixed(3));
       if (progress < 1) ramp = requestAnimationFrame(step);
     };
     ramp = requestAnimationFrame(step);
     return () => cancelAnimationFrame(ramp);
-  }, [thinking]);
+  }, [thinking, level]);
 
   // Hover moves are written straight onto the dots once a frame, never through React state, so the field never re-renders.
   function place(pointer: { x: number; y: number } | null) {
@@ -116,14 +125,15 @@ export function ThinkingDotsComponent({ thinking }: { thinking: boolean }) {
 
   function handlePointerMove(event: PointerEvent<HTMLDivElement>) {
     const box = event.currentTarget.getBoundingClientRect();
-    place({ x: event.clientX - box.left, y: event.clientY - box.top });
+    const scale = box.width / FIELD_PX || 1;
+    place({ x: (event.clientX - box.left) / scale, y: (event.clientY - box.top) / scale });
   }
 
-  return (
+  const dots = (
     <div
       ref={field}
       role="img"
-      aria-label={thinking ? 'Thinking…' : 'Ready when you are'}
+      aria-label={label ?? (thinking ? 'Thinking…' : 'Ready when you are')}
       onPointerMove={handlePointerMove}
       onPointerLeave={() => place(null)}
       className={cn('assistant-field relative size-[166px] touch-none', thinking && 'assistant-field-thinking')}
@@ -139,6 +149,14 @@ export function ThinkingDotsComponent({ thinking }: { thinking: boolean }) {
           <span className="assistant-dot-core block size-full rounded-full bg-foreground" />
         </span>
       ))}
+    </div>
+  );
+
+  if (size === 'large') return dots;
+  // Scaled down as a whole so the dots keep their spacing and motion; the wrapper takes the smaller space.
+  return (
+    <div style={{ width: FIELD_PX * SMALL_SCALE, height: FIELD_PX * SMALL_SCALE }}>
+      <div style={{ transform: `scale(${SMALL_SCALE})`, transformOrigin: 'top left' }}>{dots}</div>
     </div>
   );
 }
