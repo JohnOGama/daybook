@@ -1,4 +1,5 @@
-import { ServiceUnavailableException } from '@nestjs/common';
+import { ApiError } from '@google/genai';
+import { BadGatewayException, HttpException, ServiceUnavailableException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { AssistantAiService, type ChatEvent, LIVE_MODEL } from './assistant-ai-service.ts';
 
@@ -25,15 +26,28 @@ function withChunks(chunks: object[]) {
 describe('AssistantAiService.chat', () => {
   it('streams text deltas, then done', async () => {
     const { service } = withChunks([{ text: 'Three ' }, { text: '' }, { text: 'things.' }]);
-    expect(await collect(service.chat(input))).toEqual([{ type: 'text', text: 'Three ' }, { type: 'text', text: 'things.' }, { type: 'done' }]);
+    expect(await collect(service.chat(input))).toEqual([{ type: 'text', text: 'Three ' }, { type: 'text', text: 'things.' }, { type: 'done', parts: [] }]);
   });
 
   it('ends with the lookups the model asked for, giving each an id', async () => {
-    const { service } = withChunks([{ functionCalls: [{ name: 'get_tasks', args: { from: '2026-12-22', to: '2026-12-22' } }] }]);
-    expect((await collect(service.chat(input))).at(-1)).toEqual({
+    const call = { name: 'get_tasks', args: { from: '2026-12-22', to: '2026-12-22' } };
+    const { service } = withChunks([{ functionCalls: [call], candidates: [{ content: { role: 'model', parts: [{ functionCall: call }] } }] }]);
+    expect((await collect(service.chat(input))).at(-1)).toMatchObject({
       type: 'calls',
       calls: [{ id: expect.any(String), name: 'get_tasks', args: { from: '2026-12-22', to: '2026-12-22' } }],
     });
+  });
+
+  it('puts the spaces in the prompt, leaving out switched-off tools', async () => {
+    const { service, generateContentStream } = withChunks([{ text: 'Hi' }]);
+    const spaces = [
+      { id: 's1', name: 'Today', tool: 'list' as const, shared: false, locked: false },
+      { id: 's2', name: 'Savings jar', tool: 'budget' as const, shared: false, locked: false },
+    ];
+    await collect(service.chat({ ...input, spaces, offTools: ['budget'] }));
+    const [request] = generateContentStream.mock.calls[0] as [{ config: { systemInstruction: string } }];
+    expect(request.config.systemInstruction).toContain('Today');
+    expect(request.config.systemInstruction).not.toContain('Savings jar');
   });
 
   it('sends the persona and only the switched-on lookups', async () => {
@@ -49,6 +63,44 @@ describe('AssistantAiService.chat', () => {
     const service = new AssistantAiService();
     Object.assign(service, { client: null });
     await expect(collect(service.chat(input))).rejects.toThrow(ServiceUnavailableException);
+  });
+});
+
+describe('AssistantAiService.chat turns', () => {
+  const candidate = (parts: object[]) => ({ candidates: [{ content: { role: 'model', parts } }] });
+
+  it('hands back the model’s turn with its thought signatures, so the next request can replay it', async () => {
+    const { service } = withChunks([
+      { text: 'Let me look. ', ...candidate([{ text: 'Let me look. ' }]) },
+      { functionCalls: [{ name: 'list_spaces', args: {} }], ...candidate([{ functionCall: { name: 'list_spaces', args: {} }, thoughtSignature: 'sig-1' }]) },
+    ]);
+    const last = (await collect(service.chat(input))).at(-1);
+    expect(last).toEqual({
+      type: 'calls',
+      calls: [{ id: expect.any(String), name: 'list_spaces', args: {} }],
+      parts: [{ text: 'Let me look. ' }, { functionCall: { id: expect.any(String), name: 'list_spaces', args: {} }, thoughtSignature: 'sig-1' }],
+    });
+    if (last?.type !== 'calls') throw new Error('expected calls');
+    expect((last.parts[1] as { functionCall: { id: string } }).functionCall.id).toBe(last.calls[0].id);
+  });
+
+  it('joins streamed text into one part unless a signature sits on it', async () => {
+    const { service } = withChunks([
+      { text: 'Hel', ...candidate([{ text: 'Hel' }]) },
+      { text: 'lo.', ...candidate([{ text: 'lo.' }]) },
+      { text: '', ...candidate([{ text: '', thoughtSignature: 'sig-2' }]) },
+    ]);
+    expect((await collect(service.chat(input))).at(-1)).toEqual({ type: 'done', parts: [{ text: 'Hello.' }, { text: '', thoughtSignature: 'sig-2' }] });
+  });
+
+  it('turns a Gemini refusal into a 502, and a rate limit into a 429, not a 500', async () => {
+    const service = new AssistantAiService();
+    const failWith = (status: number) =>
+      Object.assign(service, { client: { models: { generateContentStream: vi.fn(async () => { throw new ApiError({ message: 'nope', status }); }) } } });
+    failWith(400);
+    await expect(collect(service.chat(input))).rejects.toThrow(BadGatewayException);
+    failWith(429);
+    await expect(collect(service.chat(input))).rejects.toSatisfy((error) => error instanceof HttpException && error.getStatus() === 429);
   });
 });
 

@@ -36,6 +36,10 @@ type Result = Record<string, unknown>;
 
 const PAGE_TOOLS: AssistantTool[] = ['notebook', 'book', 'skills'];
 const MAX_RANGE_DAYS = 31;
+// A question often runs several lookups over a few rounds; data this fresh is reused instead of fetched again.
+const FRESH_MS = 30_000;
+// With no spaceId every space of the tool is read, up to this many.
+const MAX_SPACES_READ = 5;
 
 // Arguments come from the model, so each is checked; a check answers what is wrong, or null.
 type Args = Record<string, unknown>;
@@ -64,14 +68,15 @@ class LookupError extends Error {
 const isOff = (tool: AssistantTool, { offTools }: LookupContext) => offTools.includes(tool);
 
 const readableSpaces = async ({ queryClient, today }: LookupContext): Promise<Space[]> =>
-  (await queryClient.fetchQuery({ queryKey: ['spaces', today], queryFn: () => fetchSpaces(today) })).filter(({ kind, tool }) => kind === 'space' && tool !== null && tool !== 'vault');
+  (await queryClient.fetchQuery({ staleTime: FRESH_MS, queryKey: ['spaces', today], queryFn: () => fetchSpaces(today) })).filter(({ kind, tool }) => kind === 'space' && tool !== null && tool !== 'vault');
 
-// The named space, or the only one of the tool; otherwise the model is told the choices.
-async function spaceFor(tool: AssistantTool, id: string | undefined, context: LookupContext): Promise<Space> {
+// The named space, or every space of the tool when none is named; a name that isn't one of them gets the choices.
+async function spacesFor(tool: AssistantTool, id: string | undefined, context: LookupContext): Promise<Space[]> {
   const candidates = (await readableSpaces(context)).filter((space) => space.tool === tool);
-  const named = id ? candidates.find((space) => space.id === id) : candidates.length === 1 ? candidates[0] : undefined;
-  if (named) return named;
   if (candidates.length === 0) throw new LookupError({ error: 'no-space', tool });
+  if (!id) return candidates.slice(0, MAX_SPACES_READ);
+  const named = candidates.find((space) => space.id === id);
+  if (named) return [named];
   throw new LookupError({ error: 'choose-space', spaces: candidates.map(({ id: spaceId, title }) => ({ id: spaceId, name: title })) });
 }
 
@@ -85,7 +90,7 @@ async function load<T>(space: Space, read: () => Promise<T>): Promise<T> {
 }
 
 const pagesOf = (space: Space, { queryClient }: LookupContext) =>
-  load(space, () => queryClient.fetchQuery({ queryKey: ['pages', space.id], queryFn: () => fetchPages(space.id) }));
+  load(space, () => queryClient.fetchQuery({ staleTime: FRESH_MS, queryKey: ['pages', space.id], queryFn: () => fetchPages(space.id) }));
 
 type Lookup = { tool: AssistantTool | null; check: Check; run(args: Args, context: LookupContext): Promise<Result> };
 
@@ -98,60 +103,67 @@ const lookup = (tool: AssistantTool | null, check: Check, run: (args: Checked, c
   run: (args, context) => run(args as unknown as Checked, context),
 });
 
-// One space of a tool, loaded and summarised, with the space's name so the model can say where it looked.
+// Spaces of a tool, loaded and summarised, each with its name so the model can say where it looked. Several are read
+// at once, and one that is locked or fails doesn't stop the rest.
 const spaceLookup = (tool: AssistantTool, check: Check, read: (space: Space, args: Checked, context: LookupContext) => Promise<Result>) =>
   lookup(tool, check, async (args, context) => {
-    const space = await spaceFor(tool, args.spaceId, context);
-    return { space: space.title, ...(await load(space, () => read(space, args, context))) };
+    const spaces = await spacesFor(tool, args.spaceId, context);
+    const results = await Promise.all(
+      spaces.map(async (space) => {
+        try {
+          return { space: space.title, ...(await load(space, () => read(space, args, context))) };
+        } catch (error) {
+          if (error instanceof LookupError) return error.result;
+          throw error;
+        }
+      }),
+    );
+    return results.length === 1 ? results[0] : { spaces: results };
   });
 
 const LOOKUPS: Record<string, Lookup> = {
-  list_spaces: lookup(null, none, async (_args, context) => ({
-    spaces: (await readableSpaces(context))
-      .filter(({ tool }) => !isOff(tool as AssistantTool, context))
-      .map(({ id, title, tool, shared, locked }) => ({ id, name: title, tool, shared, locked })),
-  })),
+  list_spaces: lookup(null, none, async (_args, context) => ({ spaces: await assistantSpaces(context) })),
 
   get_tasks: spaceLookup('list', range, async (space, { from, to }, { queryClient, today }) => {
-    const tasks = await queryClient.fetchQuery({ queryKey: ['tasks', space.id, from, to, today], queryFn: () => fetchTasks({ spaceId: space.id, from, to, today }) });
+    const tasks = await queryClient.fetchQuery({ staleTime: FRESH_MS, queryKey: ['tasks', space.id, from, to, today], queryFn: () => fetchTasks({ spaceId: space.id, from, to, today }) });
     return tasksSummary(tasks, from, to, today);
   }),
 
   get_budget: spaceLookup('budget', month, async (space, { month }, { queryClient, today }) =>
-    budgetSummary(await queryClient.fetchQuery({ queryKey: ['budget', space.id], queryFn: () => fetchBudget(space.id) }), month, today),
+    budgetSummary(await queryClient.fetchQuery({ staleTime: FRESH_MS, queryKey: ['budget', space.id], queryFn: () => fetchBudget(space.id) }), month, today),
   ),
 
   get_fitness: spaceLookup('fitness', range, async (space, { from, to }, { queryClient, today }) => {
     const [fitness, days] = await Promise.all([
-      queryClient.fetchQuery({ queryKey: ['fitness', space.id], queryFn: () => fetchFitness(space.id) }),
-      queryClient.fetchQuery({ queryKey: ['fitness-days', space.id, from, to], queryFn: () => fetchDays(space.id, from, to) }),
+      queryClient.fetchQuery({ staleTime: FRESH_MS, queryKey: ['fitness', space.id], queryFn: () => fetchFitness(space.id) }),
+      queryClient.fetchQuery({ staleTime: FRESH_MS, queryKey: ['fitness-days', space.id, from, to], queryFn: () => fetchDays(space.id, from, to) }),
     ]);
     return fitnessSummary(fitness, days, from, to, today);
   }),
 
   get_jobs: spaceLookup('jobs', spaceOnly, async (space, _args, { queryClient, today }) =>
-    jobsSummary(await queryClient.fetchQuery({ queryKey: ['jobs', space.id], queryFn: () => fetchJobs(space.id) }), today),
+    jobsSummary(await queryClient.fetchQuery({ staleTime: FRESH_MS, queryKey: ['jobs', space.id], queryFn: () => fetchJobs(space.id) }), today),
   ),
 
   get_diagram: spaceLookup('diagram', spaceOnly, async (space, _args, { queryClient }) =>
-    diagramSummary((await queryClient.fetchQuery({ queryKey: ['diagram', space.id], queryFn: () => fetchDiagram(space.id) })).dbml),
+    diagramSummary((await queryClient.fetchQuery({ staleTime: FRESH_MS, queryKey: ['diagram', space.id], queryFn: () => fetchDiagram(space.id) })).dbml),
   ),
 
   get_pipelines: spaceLookup('pipelines', spaceOnly, async (space, _args, { queryClient }) =>
-    pipelinesSummary(await queryClient.fetchQuery({ queryKey: ['pipelines', space.id], queryFn: () => fetchPipelines(space.id) }), new Date()),
+    pipelinesSummary(await queryClient.fetchQuery({ staleTime: FRESH_MS, queryKey: ['pipelines', space.id], queryFn: () => fetchPipelines(space.id) }), new Date()),
   ),
 
   get_uptime: spaceLookup('uptime', spaceOnly, async (space, _args, { queryClient }) =>
-    uptimeSummary(await queryClient.fetchQuery({ queryKey: ['uptime', space.id], queryFn: () => fetchUptime(space.id) })),
+    uptimeSummary(await queryClient.fetchQuery({ staleTime: FRESH_MS, queryKey: ['uptime', space.id], queryFn: () => fetchUptime(space.id) })),
   ),
 
   get_focus: spaceLookup('focus', spaceOnly, async (space, _args, { queryClient, today }) => {
     const from = addDays(today, -6);
-    return focusSummary(await queryClient.fetchQuery({ queryKey: ['focus', space.id, from, today], queryFn: () => fetchFocus(space.id, from, today) }), today);
+    return focusSummary(await queryClient.fetchQuery({ staleTime: FRESH_MS, queryKey: ['focus', space.id, from, today], queryFn: () => fetchFocus(space.id, from, today) }), today);
   }),
 
   get_security: spaceLookup('security', spaceOnly, async (space, _args, { queryClient }) =>
-    securitySummary((await queryClient.fetchQuery({ queryKey: ['security', space.id], queryFn: () => fetchSecurity(space.id) })).findings),
+    securitySummary((await queryClient.fetchQuery({ staleTime: FRESH_MS, queryKey: ['security', space.id], queryFn: () => fetchSecurity(space.id) })).findings),
   ),
 
   find_pages: lookup(null, pageQuery, async ({ spaceId: id, query }, context) => {
@@ -173,13 +185,8 @@ const LOOKUPS: Record<string, Lookup> = {
   // Looks through every page space, so a page in a switched-off tool is refused rather than "not found".
   read_page: lookup(null, pageId, async ({ pageId }, context) => {
     const spaces = (await readableSpaces(context)).filter(({ tool }) => PAGE_TOOLS.includes(tool as AssistantTool));
-    for (const space of spaces) {
-      let pages: NotebookPage[];
-      try {
-        pages = await pagesOf(space, context);
-      } catch {
-        continue;
-      }
+    const loaded = await Promise.all(spaces.map((space) => pagesOf(space, context).then((pages) => ({ space, pages }), () => ({ space, pages: [] as NotebookPage[] }))));
+    for (const { space, pages } of loaded) {
       const page = pages.find(({ id }) => id === pageId);
       if (!page) continue;
       if (isOff(space.tool as AssistantTool, context)) return { error: 'off', tool: space.tool };
@@ -188,6 +195,15 @@ const LOOKUPS: Record<string, Lookup> = {
     return { error: 'not-found' };
   }),
 };
+
+export type AssistantSpace = { id: string; name: string; tool: AssistantTool; shared: boolean; locked: boolean };
+
+// The spaces the assistant may read: no Vaults, no folders, no switched-off tools. Also sent with every request.
+export async function assistantSpaces(context: LookupContext): Promise<AssistantSpace[]> {
+  return (await readableSpaces(context))
+    .filter(({ tool }) => !isOff(tool as AssistantTool, context))
+    .map(({ id, title, tool, shared, locked }) => ({ id, name: title, tool: tool as AssistantTool, shared, locked }));
+}
 
 export async function runLookup(name: string, args: Record<string, unknown>, context: LookupContext): Promise<Result> {
   const found = Object.hasOwn(LOOKUPS, name) ? LOOKUPS[name] : undefined;

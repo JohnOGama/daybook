@@ -10,6 +10,7 @@ import { useAssistantConversation } from './useAssistantConversation';
 const mocks = vi.hoisted(() => ({
   streamChat: vi.fn(),
   runLookup: vi.fn(),
+  assistantSpaces: vi.fn(async () => [{ id: 's1', name: 'Today', tool: 'list', shared: false, locked: false }]),
   fetchAssistantSettings: vi.fn(async () => ({ offTools: [] })),
   fetchLiveToken: vi.fn(async () => ({ token: 'auth_tokens/one', model: 'live-model' })),
   startLiveVoice: vi.fn(),
@@ -20,7 +21,7 @@ vi.mock('../src/assistant-api', async (importOriginal) => ({
   fetchAssistantSettings: mocks.fetchAssistantSettings,
   fetchLiveToken: mocks.fetchLiveToken,
 }));
-vi.mock('../src/assistant-lookups', () => ({ runLookup: mocks.runLookup }));
+vi.mock('../src/assistant-lookups', () => ({ runLookup: mocks.runLookup, assistantSpaces: mocks.assistantSpaces }));
 vi.mock('../src/live-voice', () => ({ startLiveVoice: mocks.startLiveVoice }));
 
 type Reply = ChatEvent[] | ((signal: AbortSignal) => AsyncGenerator<ChatEvent>);
@@ -30,7 +31,7 @@ const requests: ChatInput[] = [];
 function replies(...queue: Reply[]) {
   mocks.streamChat.mockImplementation((input: ChatInput, signal: AbortSignal) => {
     requests.push(structuredClone(input));
-    const reply = queue.shift() ?? [{ type: 'text', text: 'ok' }, { type: 'done' }];
+    const reply = queue.shift() ?? [{ type: 'text', text: 'ok' }, { type: 'done', parts: [{ text: 'ok' }] }];
     return typeof reply === 'function'
       ? reply(signal)
       : (async function* () {
@@ -63,7 +64,7 @@ describe('useAssistantConversation (chat)', () => {
       await gate;
       yield { type: 'text', text: 'Three ' };
       yield { type: 'text', text: 'things.' };
-      yield { type: 'done' };
+      yield { type: 'done', parts: [] };
     });
     const { result } = renderConversation();
     act(() => result.current.send("What's on today?"));
@@ -81,21 +82,39 @@ describe('useAssistantConversation (chat)', () => {
     expect(requests[0]).toMatchObject({ today: expect.any(String), timeZone: expect.any(String), history: [{ role: 'user', parts: [{ text: "What's on today?" }] }] });
   });
 
-  it('runs the lookups the model asks for and asks again with their results', async () => {
-    replies([{ type: 'calls', calls: [{ id: 'c1', name: 'get_tasks', args: { from: '2026-12-22', to: '2026-12-22' } }] }], [{ type: 'text', text: 'Two tasks.' }, { type: 'done' }]);
+  it('sends the readable spaces with the question, so the model can skip listing them', async () => {
+    replies();
+    const { result } = renderConversation();
+    act(() => result.current.send('Hi'));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0].spaces).toEqual([{ id: 's1', name: 'Today', tool: 'list', shared: false, locked: false }]);
+  });
+
+  it('still asks when the space list can’t be read', async () => {
+    replies();
+    mocks.assistantSpaces.mockRejectedValueOnce(new Error('offline'));
+    const { result } = renderConversation();
+    act(() => result.current.send('Hi'));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0].spaces).toBeUndefined();
+  });
+
+  it('runs the lookups the model asks for and asks again with their results, replaying the model’s turn as sent', async () => {
+    const call = { id: 'c1', name: 'get_tasks', args: { from: '2026-12-22', to: '2026-12-22' } };
+    replies([{ type: 'calls', calls: [call], parts: [{ functionCall: call, thoughtSignature: 'sig-1' }] }], [{ type: 'text', text: 'Two tasks.' }, { type: 'done', parts: [{ text: 'Two tasks.' }] }]);
     mocks.runLookup.mockResolvedValue({ days: [] });
     const { result } = renderConversation();
     act(() => result.current.send("What's on today?"));
     await waitFor(() => expect(result.current.messages.at(-1)).toMatchObject({ text: 'Two tasks.', streaming: false }));
     expect(mocks.runLookup).toHaveBeenCalledWith('get_tasks', { from: '2026-12-22', to: '2026-12-22' }, expect.objectContaining({ offTools: [] }));
     expect(requests).toHaveLength(2);
-    expect(requests[1].history.at(-2)).toEqual({ role: 'model', parts: [{ functionCall: { id: 'c1', name: 'get_tasks', args: { from: '2026-12-22', to: '2026-12-22' } } }] });
+    expect(requests[1].history.at(-2)).toEqual({ role: 'model', parts: [{ functionCall: call, thoughtSignature: 'sig-1' }] });
     expect(lastParts(requests[1].history)).toEqual([{ functionResponse: { id: 'c1', name: 'get_tasks', response: { days: [] } } }]);
   });
 
   it('stops after 5 lookup rounds', async () => {
-    const calls: ChatEvent[] = [{ type: 'calls', calls: [{ id: 'c', name: 'list_spaces', args: {} }] }];
-    replies(calls, calls, calls, calls, calls, calls);
+    const calls: ChatEvent[] = [{ type: 'calls', calls: [{ id: 'c', name: 'list_spaces', args: {} }], parts: [{ functionCall: { id: 'c', name: 'list_spaces', args: {} }, thoughtSignature: 's' }] }];
+    replies(calls, calls, calls, calls, calls);
     mocks.runLookup.mockResolvedValue({ spaces: [] });
     const { result } = renderConversation();
     act(() => result.current.send('Dig deep'));
@@ -182,7 +201,7 @@ describe('useAssistantConversation (voice)', () => {
   }
 
   it('starts listening with the chat so far as context', async () => {
-    replies([{ type: 'text', text: 'Hello.' }, { type: 'done' }]);
+    replies([{ type: 'text', text: 'Hello.' }, { type: 'done', parts: [] }]);
     const { result } = renderConversation();
     act(() => result.current.send('Hi'));
     await waitFor(() => expect(result.current.state).toBe('idle'));
@@ -194,6 +213,7 @@ describe('useAssistantConversation (voice)', () => {
       { role: 'model', parts: [{ text: 'Hello.' }] },
     ]);
     expect(live.token).toBe('auth_tokens/one');
+    expect(mocks.fetchLiveToken).toHaveBeenCalledWith(expect.objectContaining({ spaces: [{ id: 's1', name: 'Today', tool: 'list', shared: false, locked: false }] }));
   });
 
   it('transcripts become messages marked via voice, and states follow listening and speaking', async () => {

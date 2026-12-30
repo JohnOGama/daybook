@@ -1,7 +1,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Space } from '@/features/spaces';
-import { type LookupContext, runLookup } from './assistant-lookups';
+import { assistantSpaces, type LookupContext, runLookup } from './assistant-lookups';
 
 const api = vi.hoisted(() => ({
   fetchSpaces: vi.fn(),
@@ -45,10 +45,18 @@ describe('runLookup', () => {
     expect(api.fetchBudget).not.toHaveBeenCalled();
   });
 
-  it('uses the only space of a tool when none is named, and asks when there are several', async () => {
+  it('uses the only space of a tool when none is named, reads every one when there are several, and says when there is none', async () => {
     expect(await runLookup('get_budget', { month: '2026-12' }, context)).toMatchObject({ space: 'Money', currency: 'USD' });
     expect(api.fetchBudget).toHaveBeenCalledWith('money');
+    api.fetchFitness.mockResolvedValue({ profile: { sex: null, birthDate: null, heightMm: null, macros: { method: 'preset' } }, weights: [], mealPlans: [], templates: [], aiEnabled: true });
+    api.fetchDays.mockResolvedValue({ logs: [], workouts: [], water: [] });
     expect(await runLookup('get_fitness', { from: '2026-12-20', to: '2026-12-22' }, context)).toEqual({
+      spaces: [
+        { space: 'Gym', targets: null, days: [] },
+        { space: 'Run club', targets: null, days: [] },
+      ],
+    });
+    expect(await runLookup('get_fitness', { spaceId: 'nope', from: '2026-12-20', to: '2026-12-22' }, context)).toEqual({
       error: 'choose-space',
       spaces: [
         { id: 'gym', name: 'Gym' },
@@ -56,6 +64,28 @@ describe('runLookup', () => {
       ],
     });
     expect(await runLookup('get_jobs', {}, context)).toEqual({ error: 'no-space', tool: 'jobs' });
+  });
+
+  it('keeps going when one of several spaces is locked', async () => {
+    api.fetchFitness.mockImplementation(async (id: string) => {
+      if (id === 'gym2') throw new Error('locked');
+      return { profile: { sex: null, birthDate: null, heightMm: null, macros: { method: 'preset' } }, weights: [], mealPlans: [], templates: [], aiEnabled: true };
+    });
+    api.fetchDays.mockResolvedValue({ logs: [], workouts: [], water: [] });
+    api.fetchSpaces.mockResolvedValue([space('gym', 'Gym', 'fitness'), space('gym2', 'Run club', 'fitness', { locked: true })]);
+    expect(await runLookup('get_fitness', { from: '2026-12-20', to: '2026-12-22' }, context)).toEqual({
+      spaces: [
+        { space: 'Gym', targets: null, days: [] },
+        { error: 'locked', space: 'Run club' },
+      ],
+    });
+  });
+
+  it('fetches the space list once for several lookups in a row', async () => {
+    await runLookup('get_budget', { month: '2026-12' }, context);
+    await runLookup('list_spaces', {}, context);
+    await assistantSpaces(context);
+    expect(api.fetchSpaces).toHaveBeenCalledTimes(1);
   });
 
   it('lists spaces without vaults, folders or switched-off tools, saying which are locked and shared', async () => {
