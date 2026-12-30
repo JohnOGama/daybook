@@ -1,4 +1,5 @@
-import type { Content } from '@google/genai';
+import type { Content, Part } from '@google/genai';
+import type { AssistantSpace } from './assistant-lookups';
 
 // The tools the assistant can read, the same list as the API's. Vault is never one of them.
 export const ASSISTANT_TOOLS = ['list', 'notebook', 'book', 'budget', 'fitness', 'jobs', 'diagram', 'pipelines', 'skills', 'uptime', 'focus', 'security'] as const;
@@ -33,9 +34,15 @@ export async function saveAssistantSettings(offTools: AssistantTool[]): Promise<
 }
 
 export type LookupCall = { id: string; name: string; args: Record<string, unknown> };
-// One line of the streamed reply, the same union the API writes.
-export type ChatEvent = { type: 'text'; text: string } | { type: 'calls'; calls: LookupCall[] } | { type: 'done' } | { type: 'error'; message: string };
-export type ChatInput = { today: string; timeZone: string; history: Content[] };
+// One line of the streamed reply, the same union the API writes. `parts` is the model's whole turn as Gemini sent
+// it, thought signatures included; it goes into the history unchanged, or Gemini refuses the next request.
+export type ChatEvent =
+  | { type: 'text'; text: string }
+  | { type: 'calls'; calls: LookupCall[]; parts: Part[] }
+  | { type: 'done'; parts: Part[] }
+  | { type: 'error'; message: string };
+// `spaces` lets the model skip a list_spaces round; left out when they couldn't be read.
+export type ChatInput = { today: string; timeZone: string; spaces?: AssistantSpace[]; history: Content[] };
 
 export const COULD_NOT_ANSWER = "The assistant couldn't answer just now.";
 
@@ -62,7 +69,7 @@ export async function* streamChat(input: ChatInput, signal: AbortSignal): AsyncG
   if (buffer.trim()) yield JSON.parse(buffer) as ChatEvent;
 }
 
-export async function fetchLiveToken(input: { today: string; timeZone: string }): Promise<{ token: string; model: string }> {
+export async function fetchLiveToken(input: Omit<ChatInput, 'history'>): Promise<{ token: string; model: string }> {
   const response = await fetch('/api/assistant/live-token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
   if (!response.ok) throw await refusal(response);
   return response.json();

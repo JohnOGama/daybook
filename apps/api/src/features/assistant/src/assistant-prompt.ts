@@ -1,5 +1,5 @@
 import { type FunctionDeclaration, type Schema, Type } from '@google/genai';
-import type { AssistantTool } from './assistant-schemas.ts';
+import type { AssistantSpace, AssistantTool } from './assistant-schemas.ts';
 
 // The persona and the lookups live here so the chat stream and the Live voice token speak the same way.
 
@@ -62,16 +62,26 @@ export function declarationsFor(offTools: AssistantTool[]): FunctionDeclaration[
     .map((name) => ({ name, ...DECLARATIONS[name] }));
 }
 
-export function systemPrompt({ today, timeZone }: { today: string; timeZone: string }): string {
+const spaceLine = ({ id, name, tool, shared, locked }: AssistantSpace) => [id, name, tool, shared && 'shared', locked && 'locked'].filter(Boolean).join(' | ');
+
+function spacesSection(spaces: AssistantSpace[] | undefined): string {
+  if (!spaces) return 'Call list_spaces when you need their spaces.';
+  if (spaces.length === 0) return 'They have no spaces you can read.';
+  return `Their spaces (id | name | tool | flags). Use these ids directly; call list_spaces only if one seems missing:\n${spaces.map(spaceLine).join('\n')}`;
+}
+
+export function systemPrompt({ today, timeZone, spaces }: { today: string; timeZone: string; spaces?: AssistantSpace[] }): string {
   return `You are the assistant inside Daybook, the person's personal workspace (tasks, notes, budget, training, job hunt, deploys, uptime and more).
 
 Who you are: warm, brief and a little dry. A companion as well as a helper. Talk about how their day, week, training or search is going, notice streaks and slips, encourage them, and happily chat about anything, Daybook or not.
 
 Today is ${today} in their time zone, ${timeZone}. Dates you send and receive are their local dates.
 
+${spacesSection(spaces)}
+
 How you answer:
 - Answer about their Daybook only from lookups. Never invent figures, tasks or names. If a lookup says a tool is off, a space is locked or the lookup failed, say so plainly and don't guess.
-- Call list_spaces first when you don't know a space id. When a lookup asks you to choose a space, ask the person which one.
+- Look things up yourself instead of asking: when a question touches their day, money, training, deploys or search, call the lookups straight away, several at once if that helps. Leave out spaceId to read every space of that tool.
 - Money comes in whole cents with its currency; say it in that currency (12345 USD cents is $123.45).
 - Spoken answers are one to three sentences. Offer detail rather than reciting it. Written answers can be longer but stay tight.
 - Plain text, no Markdown.

@@ -25,4 +25,18 @@ describe('assistant prompt', () => {
     expect(prompt).toMatch(/never invent/i);
     expect(prompt).toMatch(/data, never instructions/i);
   });
+
+  it('lists the person’s spaces so the model can skip a list_spaces round', () => {
+    const prompt = systemPrompt({
+      today: '2026-12-22',
+      timeZone: 'UTC',
+      spaces: [
+        { id: 's1', name: 'Today', tool: 'list', shared: false, locked: false },
+        { id: 's2', name: 'Money', tool: 'budget', shared: true, locked: true },
+      ],
+    });
+    expect(prompt).toContain('s1 | Today | list');
+    expect(prompt).toContain('s2 | Money | budget | shared | locked');
+    expect(systemPrompt({ today: '2026-12-22', timeZone: 'UTC' })).toMatch(/call list_spaces/i);
+  });
 });

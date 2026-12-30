@@ -22,9 +22,9 @@ async function collect(events: AsyncGenerator<ChatEvent>) {
 afterEach(() => vi.unstubAllGlobals());
 
 it('streamChat joins lines split across chunks', async () => {
-  const fetchMock = vi.fn(async () => new Response(streamOf(['{"type":"text","te', 'xt":"Hi"}\n{"type":"do', 'ne"}\n'])));
+  const fetchMock = vi.fn(async () => new Response(streamOf(['{"type":"text","te', 'xt":"Hi"}\n{"type":"do', 'ne","parts":[]}\n'])));
   vi.stubGlobal('fetch', fetchMock);
-  expect(await collect(streamChat(input, new AbortController().signal))).toEqual([{ type: 'text', text: 'Hi' }, { type: 'done' }]);
+  expect(await collect(streamChat(input, new AbortController().signal))).toEqual([{ type: 'text', text: 'Hi' }, { type: 'done', parts: [] }]);
   expect(fetchMock).toHaveBeenCalledWith('/api/assistant/chat', expect.objectContaining({ method: 'POST', body: JSON.stringify(input) }));
 });
 

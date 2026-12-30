@@ -5,7 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useToday } from '@/shared/hooks/useToday';
 import { type AssistantSettings, COULD_NOT_ANSWER, fetchLiveToken, type LookupCall, streamChat } from '../src/assistant-api';
-import { type LookupContext, runLookup } from '../src/assistant-lookups';
+import { assistantSpaces, type LookupContext, runLookup } from '../src/assistant-lookups';
 import { type LiveVoice, startLiveVoice } from '../src/live-voice';
 import { ASSISTANT_SETTINGS_KEY, useAssistantSettings } from './useAssistantSettings';
 
@@ -13,7 +13,7 @@ export type ConversationMessage = { id: string; role: 'user' | 'assistant'; text
 export type ConversationState = 'idle' | 'thinking' | 'speaking' | 'listening';
 
 const MAX_TURNS = 40;
-const MAX_HISTORY_CHARS = 60_000;
+const MAX_HISTORY_CHARS = 250_000;
 const MAX_LOOKUP_ROUNDS = 5;
 const GAVE_UP = "Sorry, I couldn't finish looking that up.";
 const NO_MIC = "Daybook can't use your microphone. Allow it in the browser to talk.";
@@ -72,20 +72,26 @@ export function useAssistantConversation() {
       let text = '';
       setMessages((current) => [...current, { id: replyId, role: 'assistant', text: '', streaming: true, via: 'chat' }]);
       try {
+        const spaces = await assistantSpaces(lookupContext()).catch(() => undefined);
         for (let round = 1; round <= MAX_LOOKUP_ROUNDS; round += 1) {
           let calls: LookupCall[] = [];
+          let turn: Part[] = [];
           const before = text;
-          for await (const event of streamChat({ today, timeZone: timeZone(), history: recentHistory(history.current) }, controller.signal)) {
+          for await (const event of streamChat({ today, timeZone: timeZone(), spaces, history: recentHistory(history.current) }, controller.signal)) {
             if (event.type === 'text') {
               text += event.text;
               setState('speaking');
               patch(replyId, { text });
-            } else if (event.type === 'calls') calls = event.calls;
+            } else if (event.type === 'calls') {
+              calls = event.calls;
+              turn = event.parts;
+            } else if (event.type === 'done') turn = event.parts;
             else if (event.type === 'error') throw new Error(event.message);
           }
           const said: Part[] = text === before ? [] : [{ text: text.slice(before.length) }];
           if (calls.length === 0) {
-            if (said.length) history.current.push({ role: 'model', parts: said });
+            const parts = turn.length ? turn : said;
+            if (parts.length) history.current.push({ role: 'model', parts });
             return;
           }
           if (round === MAX_LOOKUP_ROUNDS) {
@@ -95,7 +101,7 @@ export function useAssistantConversation() {
             patch(replyId, { text });
             return;
           }
-          history.current.push({ role: 'model', parts: [...said, ...calls.map(({ id, name, args }) => ({ functionCall: { id, name, args } }))] });
+          history.current.push({ role: 'model', parts: turn });
           setState('thinking');
           history.current.push({ role: 'user', parts: await runCalls(calls) });
         }
@@ -110,7 +116,7 @@ export function useAssistantConversation() {
         patch(replyId, { streaming: false });
       }
     },
-    [today, runCalls],
+    [today, runCalls, lookupContext],
   );
 
   const send = useCallback(
@@ -170,7 +176,7 @@ export function useAssistantConversation() {
     if (voice.current) return;
     busy.current?.abort();
     setError(null);
-    const tokenInput = () => fetchLiveToken({ today, timeZone: timeZone() });
+    const tokenInput = async () => fetchLiveToken({ today, timeZone: timeZone(), spaces: await assistantSpaces(lookupContext()).catch(() => undefined) });
     try {
       const live = await startLiveVoice({
         ...(await tokenInput()),
